@@ -144,9 +144,19 @@ public class HomeActivity extends Activity {
     String webdavFolder = "";
     String webdavUser = "";
     String webdavPass = "";
-    int webdavRefreshInterval = 15;
+    int webdavRefreshInterval = 10;
     boolean webdavRecursive = true;
     boolean wallpaperGlowEnabled = true;
+    String transitionStyle = "random";
+    int transitionDurationMs = 2000;
+    String lastTransitionUsed = "";
+    static final String[] TRANSITION_VARIANTS = {
+            "fade", "zoom_in", "zoom_out",
+            "slide_left", "slide_right", "slide_up", "slide_down",
+            "ken_burns", "push_left", "push_right", "push_up", "push_down",
+            "fade_black", "flip_y", "flip_x", "swirl_zoom",
+            "diag_tl_br", "diag_tr_bl", "depth_pop", "fade_scale_hold"
+    };
 
     final Runnable shelfHideRunnable = new Runnable() {
         @Override
@@ -183,12 +193,7 @@ public class HomeActivity extends Activity {
         }
 
         if (timeRow != null) {
-            // Translate timeRow down by 54dp so it rests right near the bottom screen edge
-            timeRow.animate()
-                    .translationY(px(54))
-                    .setDuration(animate ? 400 : 0)
-                    .setInterpolator(new DecelerateInterpolator())
-                    .start();
+            timeRow.setTranslationY(0f);
         }
     }
 
@@ -214,11 +219,7 @@ public class HomeActivity extends Activity {
         }
 
         if (timeRow != null) {
-            timeRow.animate()
-                    .translationY(0f)
-                    .setDuration(animate ? 300 : 0)
-                    .setInterpolator(new DecelerateInterpolator())
-                    .start();
+            timeRow.setTranslationY(0f);
         }
     }
     // Photo & Glow Views
@@ -444,6 +445,13 @@ public class HomeActivity extends Activity {
                     try { shelfHideTimeout = Integer.parseInt(val); } catch (Exception e) {}
                 } else if (key.equals("show_inputs") || key.equals("inputs")) {
                     showInputsConfig = val.toLowerCase().trim();
+                } else if (key.equals("transition_style") || key.equals("transition")) {
+                    if (val.length() > 0) transitionStyle = val.toLowerCase().trim();
+                } else if (key.equals("transition_duration_ms") || key.equals("transition_duration")) {
+                    try {
+                        int d = Integer.parseInt(val);
+                        transitionDurationMs = Math.max(300, Math.min(4000, d));
+                    } catch (Exception e) {}
                 }
             }
             r.close();
@@ -554,34 +562,62 @@ public class HomeActivity extends Activity {
         // Initial default wallpaper from bundled assets (wallpaper0001.jpg)
         loadDefaultAssetWallpaper();
 
-        // --- Layer 5: Bottom Vignette Overlay (ensures shelf and clocks stay crisp & legible) ---
-        View bottomVignette = new View(this);
-        GradientDrawable vig = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0x00000000, 0x55000000, 0xBB000000, 0xEE000000});
-        bottomVignette.setBackground(vig);
-        FrameLayout.LayoutParams vlp = new FrameLayout.LayoutParams(-1, px(200));
-        vlp.gravity = Gravity.BOTTOM;
-        root.addView(bottomVignette, vlp);
-
         content = new FrameLayout(this);
         content.setClipChildren(false);
         root.addView(content, new FrameLayout.LayoutParams(-1, -1));
 
-        // Dual Timezones: CST and IST side-by-side, IST to the right of CST
+        // Dual Timezones: compact black bottom-right corner notch flush with bottom & right edges
         boolean is24 = prefs.getBoolean("clock_24h", false);
         String tf = is24 ? "H:mm" : "h:mm a";
 
         timeRow = new LinearLayout(this);
         timeRow.setOrientation(LinearLayout.HORIZONTAL);
         timeRow.setGravity(Gravity.CENTER_VERTICAL);
+        final float ear = px(6);
+        final float topR = px(6);
+        timeRow.setBackground(new Drawable() {
+            private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Path path = new Path();
+            private final RectF rf = new RectF();
+            @Override
+            public void draw(Canvas c) {
+                int w = getBounds().width();
+                int h = getBounds().height();
+                if (w <= 0 || h <= 0) return;
+                float hb = h + 2f; // bleed past bottom edge
+                float wr = w + 2f; // bleed past right edge
+                float e = Math.min(ear, hb * 0.48f);
+                float r = Math.min(topR, hb * 0.48f);
+                p.setColor(0xFF000000);
+                p.setStyle(Paint.Style.FILL);
+                path.reset();
+                path.moveTo(-1f, hb);
+                path.lineTo(0, hb);
+                // Concave bottom-left flare into bottom display edge
+                rf.set(-e, hb - 2 * e, e, hb);
+                path.arcTo(rf, 90, -90, false);
+                // Top-left convex rounded corner
+                rf.set(e, 0, e + 2 * r, 2 * r);
+                path.arcTo(rf, 180, 90, false);
+                // Flush straight across to right & bottom edges
+                path.lineTo(wr, 0);
+                path.lineTo(wr, hb);
+                path.close();
+                c.drawPath(path, p);
+            }
+            @Override public void setAlpha(int alpha) { p.setAlpha(alpha); }
+            @Override public void setColorFilter(ColorFilter cf) { p.setColorFilter(cf); }
+            @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+        });
+        timeRow.setPadding(px(6 + 8), px(2), px(8), px(2));
 
         // --- Device Name (to the left of both times) ---
-        deviceNameView = text(13.5f, fMed, 0xE6FFFFFF);
+        deviceNameView = text(6.2f, fMed, 0xCCFFFFFF);
         deviceNameView.setText(deviceName != null ? deviceName : "");
         timeRow.addView(deviceNameView);
 
         deviceSpacer = new View(this);
-        LinearLayout.LayoutParams dslp = new LinearLayout.LayoutParams(px(24), 1);
+        LinearLayout.LayoutParams dslp = new LinearLayout.LayoutParams(px(6), 1);
         timeRow.addView(deviceSpacer, dslp);
 
         if (deviceName == null || deviceName.trim().isEmpty()) {
@@ -594,7 +630,7 @@ public class HomeActivity extends Activity {
         cstBlock.setOrientation(LinearLayout.HORIZONTAL);
         cstBlock.setGravity(Gravity.CENTER_VERTICAL);
 
-        cstTag = text(12.5f, fBold, 0xCC38BDF8);
+        cstTag = text(5.8f, fBold, 0xCC38BDF8);
         cstTag.setText(tzLeftTag);
         cstBlock.addView(cstTag);
 
@@ -602,25 +638,25 @@ public class HomeActivity extends Activity {
         clockCst.setTimeZone(tzLeft);
         clockCst.setFormat12Hour(tf);
         clockCst.setFormat24Hour(tf);
-        styleText(clockCst, 17, fMed, 0xFFFFFFFF);
+        styleText(clockCst, 6.8f, fMed, 0xFFFFFFFF);
         LinearLayout.LayoutParams clp1 = new LinearLayout.LayoutParams(-2, -2);
-        clp1.leftMargin = px(8);
+        clp1.leftMargin = px(2);
         cstBlock.addView(clockCst, clp1);
 
         TextClock dateCst = new TextClock(this);
         dateCst.setTimeZone(tzLeft);
-        dateCst.setFormat12Hour("·  EEE, d MMM");
-        dateCst.setFormat24Hour("·  EEE, d MMM");
-        styleText(dateCst, 12.5f, fLight, 0x99FFFFFF);
+        dateCst.setFormat12Hour("· EEE, d MMM");
+        dateCst.setFormat24Hour("· EEE, d MMM");
+        styleText(dateCst, 5.8f, fLight, 0x99FFFFFF);
         LinearLayout.LayoutParams dlp1 = new LinearLayout.LayoutParams(-2, -2);
-        dlp1.leftMargin = px(8);
+        dlp1.leftMargin = px(2);
         cstBlock.addView(dateCst, dlp1);
 
         timeRow.addView(cstBlock);
 
         // --- Divider Spacer ---
         View spacer = new View(this);
-        LinearLayout.LayoutParams splp = new LinearLayout.LayoutParams(px(24), 1);
+        LinearLayout.LayoutParams splp = new LinearLayout.LayoutParams(px(8), 1);
         timeRow.addView(spacer, splp);
 
         // --- Right Timezone (to the right of Left Timezone) ---
@@ -628,7 +664,7 @@ public class HomeActivity extends Activity {
         istBlock.setOrientation(LinearLayout.HORIZONTAL);
         istBlock.setGravity(Gravity.CENTER_VERTICAL);
 
-        istTag = text(12.5f, fBold, 0xCC34D399);
+        istTag = text(5.8f, fBold, 0xCC34D399);
         istTag.setText(tzRightTag);
         istBlock.addView(istTag);
 
@@ -636,24 +672,25 @@ public class HomeActivity extends Activity {
         clockIst.setTimeZone(tzRight);
         clockIst.setFormat12Hour(tf);
         clockIst.setFormat24Hour(tf);
-        styleText(clockIst, 17, fMed, 0xFFFFFFFF);
+        styleText(clockIst, 6.8f, fMed, 0xFFFFFFFF);
         LinearLayout.LayoutParams clp2 = new LinearLayout.LayoutParams(-2, -2);
-        clp2.leftMargin = px(8);
+        clp2.leftMargin = px(2);
         istBlock.addView(clockIst, clp2);
 
         TextClock dateIst = new TextClock(this);
         dateIst.setTimeZone(tzRight);
-        dateIst.setFormat12Hour("·  EEE, d MMM");
-        dateIst.setFormat24Hour("·  EEE, d MMM");
-        styleText(dateIst, 12.5f, fLight, 0x99FFFFFF);
+        dateIst.setFormat12Hour("· EEE, d MMM");
+        dateIst.setFormat24Hour("· EEE, d MMM");
+        styleText(dateIst, 5.8f, fLight, 0x99FFFFFF);
         LinearLayout.LayoutParams dlp2 = new LinearLayout.LayoutParams(-2, -2);
-        dlp2.leftMargin = px(8);
+        dlp2.leftMargin = px(2);
         istBlock.addView(dateIst, dlp2);
 
         timeRow.addView(istBlock);
 
-        // Add timeRow docked at bottom of screen
-        content.addView(timeRow, lpWrap(SIDE, TIME_Y));
+        // Add timeRow docked in the bottom-right corner flush with both screen edges
+        FrameLayout.LayoutParams trlp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.RIGHT);
+        content.addView(timeRow, trlp);
 
         // Horizontally scrolling row container for ALL shelf items (Gemini, Sleep, Apps)
         shelfContainer = new FrameLayout(this);
@@ -1675,6 +1712,41 @@ public class HomeActivity extends Activity {
         });
     }
 
+    String pickTransitionStyle() {
+        String req = (transitionStyle != null) ? transitionStyle.toLowerCase().trim() : "random";
+        if (!req.isEmpty() && !req.equals("random") && !req.equals("all")) {
+            for (String v : TRANSITION_VARIANTS) {
+                if (v.equals(req)) {
+                    lastTransitionUsed = v;
+                    return v;
+                }
+            }
+        }
+        String choice = TRANSITION_VARIANTS[rng.nextInt(TRANSITION_VARIANTS.length)];
+        if (TRANSITION_VARIANTS.length > 1 && choice.equals(lastTransitionUsed)) {
+            for (int i = 0; i < TRANSITION_VARIANTS.length; i++) {
+                if (TRANSITION_VARIANTS[i].equals(lastTransitionUsed)) {
+                    choice = TRANSITION_VARIANTS[(i + 1 + rng.nextInt(TRANSITION_VARIANTS.length - 1)) % TRANSITION_VARIANTS.length];
+                    break;
+                }
+            }
+        }
+        lastTransitionUsed = choice;
+        return choice;
+    }
+
+    void resetPhotoView(ImageView v) {
+        v.animate().cancel();
+        v.setTranslationX(0f);
+        v.setTranslationY(0f);
+        v.setScaleX(1f);
+        v.setScaleY(1f);
+        v.setRotation(0f);
+        v.setRotationX(0f);
+        v.setRotationY(0f);
+        v.setCameraDistance(8000f * dp);
+    }
+
     void crossfadePhoto(final Bitmap bmp, final int glowColor) {
         if (!visible) return;
 
@@ -1682,7 +1754,15 @@ public class HomeActivity extends Activity {
         final ImageView outPhoto = isBufferAActive ? photoA : photoB;
         final ImageView inGlow = isBufferAActive ? glowB : glowA;
         final ImageView outGlow = isBufferAActive ? glowA : glowB;
+        isBufferAActive = !isBufferAActive;
 
+        // Cancel any in-flight animations and reset incoming view transforms cleanly
+        inPhoto.animate().cancel();
+        outPhoto.animate().cancel();
+        inGlow.animate().cancel();
+        outGlow.animate().cancel();
+
+        resetPhotoView(inPhoto);
         inPhoto.setImageBitmap(bmp);
         inPhoto.setAlpha(0f);
 
@@ -1691,27 +1771,150 @@ public class HomeActivity extends Activity {
             inGlow.setAlpha(0f);
         }
 
-        ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
-        anim.setDuration(1200);
-        anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
-            @Override
-            public void onAnimationUpdate(ValueAnimator va) {
-                float f = (Float) va.getAnimatedValue();
-                inPhoto.setAlpha(f);
-                outPhoto.setAlpha(1f - f);
-                if (wallpaperGlowEnabled) {
-                    inGlow.setAlpha(f * 0.45f);
-                    outGlow.setAlpha((1f - f) * 0.45f);
-                }
+        final String style = pickTransitionStyle();
+        final int dur = Math.max(300, Math.min(4000, transitionDurationMs));
+        final float w = root.getWidth() > 0 ? root.getWidth() : px(960);
+        final float h = root.getHeight() > 0 ? root.getHeight() : px(540);
+        android.view.animation.Interpolator ease = new DecelerateInterpolator(1.3f);
+
+        android.util.Log.i("GlassHome", "Transition: " + style + " (" + dur + "ms)");
+
+        if ("zoom_in".equals(style)) {
+            inPhoto.setScaleX(0.95f);
+            inPhoto.setScaleY(0.95f);
+            inPhoto.animate().alpha(1f).scaleX(1.03f).scaleY(1.03f).setDuration(dur).setInterpolator(ease).start();
+            outPhoto.animate().alpha(0f).scaleX(1.05f).scaleY(1.05f).setDuration(dur).setInterpolator(ease).start();
+        } else if ("zoom_out".equals(style)) {
+            inPhoto.setScaleX(1.08f);
+            inPhoto.setScaleY(1.08f);
+            inPhoto.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(dur).setInterpolator(ease).start();
+            outPhoto.animate().alpha(0f).scaleX(0.96f).scaleY(0.96f).setDuration(dur).setInterpolator(ease).start();
+        } else if ("slide_left".equals(style)) {
+            inPhoto.setTranslationX(w * 0.06f);
+            inPhoto.animate().alpha(1f).translationX(0f).setDuration(dur).setInterpolator(ease).start();
+            outPhoto.animate().alpha(0f).translationX(-w * 0.04f).setDuration(dur).setInterpolator(ease).start();
+        } else if ("slide_right".equals(style)) {
+            inPhoto.setTranslationX(-w * 0.06f);
+            inPhoto.animate().alpha(1f).translationX(0f).setDuration(dur).setInterpolator(ease).start();
+            outPhoto.animate().alpha(0f).translationX(w * 0.04f).setDuration(dur).setInterpolator(ease).start();
+        } else if ("slide_up".equals(style)) {
+            inPhoto.setTranslationY(h * 0.05f);
+            inPhoto.animate().alpha(1f).translationY(0f).setDuration(dur).setInterpolator(ease).start();
+            outPhoto.animate().alpha(0f).translationY(-h * 0.03f).setDuration(dur).setInterpolator(ease).start();
+        } else if ("slide_down".equals(style)) {
+            inPhoto.setTranslationY(-h * 0.05f);
+            inPhoto.animate().alpha(1f).translationY(0f).setDuration(dur).setInterpolator(ease).start();
+            outPhoto.animate().alpha(0f).translationY(h * 0.03f).setDuration(dur).setInterpolator(ease).start();
+        } else if ("push_left".equals(style)) {
+            inPhoto.setAlpha(1f);
+            inPhoto.setTranslationX(w);
+            inPhoto.animate().translationX(0f).setDuration(dur).setInterpolator(ease).start();
+            outPhoto.animate().translationX(-w * 0.30f).alpha(0f).setDuration(dur).setInterpolator(ease).start();
+        } else if ("push_right".equals(style)) {
+            inPhoto.setAlpha(1f);
+            inPhoto.setTranslationX(-w);
+            inPhoto.animate().translationX(0f).setDuration(dur).setInterpolator(ease).start();
+            outPhoto.animate().translationX(w * 0.30f).alpha(0f).setDuration(dur).setInterpolator(ease).start();
+        } else if ("push_up".equals(style)) {
+            inPhoto.setAlpha(1f);
+            inPhoto.setTranslationY(h);
+            inPhoto.animate().translationY(0f).setDuration(dur).setInterpolator(ease).start();
+            outPhoto.animate().translationY(-h * 0.25f).alpha(0f).setDuration(dur).setInterpolator(ease).start();
+        } else if ("push_down".equals(style)) {
+            inPhoto.setAlpha(1f);
+            inPhoto.setTranslationY(-h);
+            inPhoto.animate().translationY(0f).setDuration(dur).setInterpolator(ease).start();
+            outPhoto.animate().translationY(h * 0.25f).alpha(0f).setDuration(dur).setInterpolator(ease).start();
+        } else if ("flip_y".equals(style)) {
+            int half = dur / 2;
+            outPhoto.animate().rotationY(75f).alpha(0f).setDuration(half).setInterpolator(ease).start();
+            inPhoto.setRotationY(-75f);
+            inPhoto.animate().rotationY(0f).alpha(1f).setStartDelay(half / 2).setDuration(dur - half / 2).setInterpolator(ease).start();
+        } else if ("flip_x".equals(style)) {
+            int half = dur / 2;
+            outPhoto.animate().rotationX(-65f).alpha(0f).setDuration(half).setInterpolator(ease).start();
+            inPhoto.setRotationX(65f);
+            inPhoto.animate().rotationX(0f).alpha(1f).setStartDelay(half / 2).setDuration(dur - half / 2).setInterpolator(ease).start();
+        } else if ("swirl_zoom".equals(style)) {
+            float dir = rng.nextBoolean() ? 1f : -1f;
+            inPhoto.setScaleX(1.12f);
+            inPhoto.setScaleY(1.12f);
+            inPhoto.setRotation(dir * 5f);
+            inPhoto.animate().alpha(1f).scaleX(1f).scaleY(1f).rotation(0f).setDuration(dur).setInterpolator(ease).start();
+            outPhoto.animate().alpha(0f).scaleX(0.94f).scaleY(0.94f).rotation(-dir * 4f).setDuration(dur).setInterpolator(ease).start();
+        } else if ("diag_tl_br".equals(style)) {
+            inPhoto.setTranslationX(-w * 0.06f);
+            inPhoto.setTranslationY(-h * 0.05f);
+            inPhoto.setScaleX(1.06f);
+            inPhoto.setScaleY(1.06f);
+            inPhoto.animate().alpha(1f).translationX(0f).translationY(0f).scaleX(1f).scaleY(1f).setDuration(dur).setInterpolator(ease).start();
+            outPhoto.animate().alpha(0f).translationX(w * 0.04f).translationY(h * 0.03f).setDuration(dur).setInterpolator(ease).start();
+        } else if ("diag_tr_bl".equals(style)) {
+            inPhoto.setTranslationX(w * 0.06f);
+            inPhoto.setTranslationY(-h * 0.05f);
+            inPhoto.setScaleX(1.06f);
+            inPhoto.setScaleY(1.06f);
+            inPhoto.animate().alpha(1f).translationX(0f).translationY(0f).scaleX(1f).scaleY(1f).setDuration(dur).setInterpolator(ease).start();
+            outPhoto.animate().alpha(0f).translationX(-w * 0.04f).translationY(h * 0.03f).setDuration(dur).setInterpolator(ease).start();
+        } else if ("depth_pop".equals(style)) {
+            inPhoto.setScaleX(0.88f);
+            inPhoto.setScaleY(0.88f);
+            inPhoto.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(dur).setInterpolator(new OvershootInterpolator(0.6f)).start();
+            outPhoto.animate().alpha(0f).scaleX(1.10f).scaleY(1.10f).setDuration(dur).setInterpolator(ease).start();
+        } else if ("fade_scale_hold".equals(style)) {
+            int delay = (int) (dur * 0.2f);
+            inPhoto.setScaleX(1.04f);
+            inPhoto.setScaleY(1.04f);
+            outPhoto.animate().alpha(0f).scaleX(1.08f).scaleY(1.08f).setDuration(dur).setInterpolator(ease).start();
+            inPhoto.animate().alpha(1f).scaleX(1f).scaleY(1f).setStartDelay(delay).setDuration(dur - delay).setInterpolator(ease).start();
+        } else if ("fade_black".equals(style)) {
+            int outMs = (int) (dur * 0.42f);
+            int delayMs = (int) (dur * 0.50f);
+            int inMs = Math.max(200, dur - delayMs);
+            outPhoto.animate().alpha(0f).setDuration(outMs).setInterpolator(ease).start();
+            inPhoto.animate().alpha(1f).setStartDelay(delayMs).setDuration(inMs).setInterpolator(ease).start();
+            if (wallpaperGlowEnabled) {
+                outGlow.animate().alpha(0f).setDuration(outMs).setInterpolator(ease).start();
+                inGlow.animate().alpha(0.45f).setStartDelay(delayMs).setDuration(inMs).setInterpolator(ease).start();
             }
-        });
-        anim.addListener(new android.animation.AnimatorListenerAdapter() {
-            @Override
-            public void onAnimationEnd(android.animation.Animator animation) {
-                isBufferAActive = !isBufferAActive;
-            }
-        });
-        anim.start();
+            return;
+        } else if ("ken_burns".equals(style)) {
+            long panMs = Math.max(dur, webdavRefreshInterval * 1000L);
+            float dirX = rng.nextBoolean() ? 1f : -1f;
+            float dirY = rng.nextBoolean() ? 1f : -1f;
+            inPhoto.setScaleX(1.06f);
+            inPhoto.setScaleY(1.06f);
+            inPhoto.setTranslationX(-dirX * w * 0.015f);
+            inPhoto.setTranslationY(-dirY * h * 0.012f);
+            inPhoto.animate()
+                    .alpha(1f)
+                    .setDuration(dur)
+                    .setInterpolator(ease)
+                    .withEndAction(new Runnable() {
+                        @Override
+                        public void run() {
+                            inPhoto.animate()
+                                    .scaleX(1.0f)
+                                    .scaleY(1.0f)
+                                    .translationX(dirX * w * 0.015f)
+                                    .translationY(dirY * h * 0.012f)
+                                    .setDuration(Math.max(1000L, panMs - dur))
+                                    .setInterpolator(new android.view.animation.LinearInterpolator())
+                                    .start();
+                        }
+                    })
+                    .start();
+            outPhoto.animate().alpha(0f).setDuration(dur).setInterpolator(ease).start();
+        } else {
+            // Classic smooth crossfade
+            inPhoto.animate().alpha(1f).setDuration(dur).setInterpolator(ease).start();
+            outPhoto.animate().alpha(0f).setDuration(dur).setInterpolator(ease).start();
+        }
+
+        if (wallpaperGlowEnabled) {
+            inGlow.animate().alpha(0.45f).setDuration(dur).setInterpolator(ease).start();
+            outGlow.animate().alpha(0f).setDuration(dur).setInterpolator(ease).start();
+        }
     }
 
     Drawable createGlowDrawable(int color) {
