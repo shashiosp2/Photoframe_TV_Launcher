@@ -186,7 +186,7 @@ public class HomeActivity extends Activity {
     static final String[] TRANSITION_VARIANTS = {
             "fade", "zoom_in", "zoom_out",
             "slide_left", "slide_right", "slide_up", "slide_down",
-            "ken_burns", "push_left", "push_right", "push_up", "push_down",
+            "push_left", "push_right", "push_up", "push_down",
             "fade_black", "flip_y", "flip_x", "swirl_zoom",
             "diag_tl_br", "diag_tr_bl", "depth_pop", "fade_scale_hold"
     };
