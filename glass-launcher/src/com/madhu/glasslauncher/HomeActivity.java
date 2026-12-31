@@ -130,6 +130,30 @@ public class HomeActivity extends Activity {
     boolean shelfAutohide = true;
     int shelfHideTimeout = 8; // seconds
     boolean isShelfHidden = false;
+    float shelfLiftFraction = 1f; // 1 = shelf shown (frame lifted above shelf), 0 = shelf hidden (full screen frame)
+    ValueAnimator shelfLiftAnim;
+
+    void animateShelfLift(float target, boolean animate) {
+        if (shelfLiftAnim != null) shelfLiftAnim.cancel();
+        if (!animate) {
+            shelfLiftFraction = target;
+            if (photoA != null) photoA.invalidate();
+            if (photoB != null) photoB.invalidate();
+            return;
+        }
+        shelfLiftAnim = ValueAnimator.ofFloat(shelfLiftFraction, target);
+        shelfLiftAnim.setDuration(target > shelfLiftFraction ? 300 : 400);
+        shelfLiftAnim.setInterpolator(new DecelerateInterpolator());
+        shelfLiftAnim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override
+            public void onAnimationUpdate(ValueAnimator va) {
+                shelfLiftFraction = (Float) va.getAnimatedValue();
+                if (photoA != null) photoA.invalidate();
+                if (photoB != null) photoB.invalidate();
+            }
+        });
+        shelfLiftAnim.start();
+    }
 
     String deviceName = "Hisense FireTV";
     String tzLeft = "America/Chicago";
@@ -149,7 +173,16 @@ public class HomeActivity extends Activity {
     boolean wallpaperGlowEnabled = true;
     String transitionStyle = "random";
     int transitionDurationMs = 2000;
+    String photoFrameMode = "auto";      // auto | always | off
+    String frameStyle = "random";        // random | walnut | oak | mahogany | black | charcoal | white | gold | silver | bronze | navy
+    String frameMat = "ivory";           // ivory | white | dark | none
+    String frameBg = "blur";             // blur | gallery_dark | gallery_light
     String lastTransitionUsed = "";
+    String lastFrameStyleUsed = "";
+    static final String[] FRAME_STYLES = {
+            "walnut", "oak", "mahogany", "black", "charcoal",
+            "white", "gold", "silver", "bronze", "navy"
+    };
     static final String[] TRANSITION_VARIANTS = {
             "fade", "zoom_in", "zoom_out",
             "slide_left", "slide_right", "slide_up", "slide_down",
@@ -195,6 +228,8 @@ public class HomeActivity extends Activity {
         if (timeRow != null) {
             timeRow.setTranslationY(0f);
         }
+
+        animateShelfLift(0f, animate);
     }
 
     void showShelf(boolean animate) {
@@ -221,6 +256,8 @@ public class HomeActivity extends Activity {
         if (timeRow != null) {
             timeRow.setTranslationY(0f);
         }
+
+        animateShelfLift(1f, animate);
     }
     // Photo & Glow Views
     ImageView glowA, glowB;
@@ -452,6 +489,14 @@ public class HomeActivity extends Activity {
                         int d = Integer.parseInt(val);
                         transitionDurationMs = Math.max(300, Math.min(4000, d));
                     } catch (Exception e) {}
+                } else if (key.equals("photo_frame") || key.equals("frame_mode")) {
+                    if (val.length() > 0) photoFrameMode = val.toLowerCase().trim();
+                } else if (key.equals("frame_style")) {
+                    if (val.length() > 0) frameStyle = val.toLowerCase().trim();
+                } else if (key.equals("frame_mat")) {
+                    if (val.length() > 0) frameMat = val.toLowerCase().trim();
+                } else if (key.equals("frame_bg")) {
+                    if (val.length() > 0) frameBg = val.toLowerCase().trim();
                 }
             }
             r.close();
@@ -537,14 +582,14 @@ public class HomeActivity extends Activity {
         root.setBackground(bgGrad);
         root.setClipChildren(false);
 
-        // --- Layer 1 & 2: Dual-Buffer Ambient Glow ---
+        // --- Layer 1 & 2: Dual-Buffer Ambient Glow / Blurred Frame Backdrop ---
         glowA = new ImageView(this);
-        glowA.setScaleType(ImageView.ScaleType.FIT_XY);
+        glowA.setScaleType(ImageView.ScaleType.CENTER_CROP);
         glowA.setAlpha(0f);
         root.addView(glowA, new FrameLayout.LayoutParams(-1, -1));
 
         glowB = new ImageView(this);
-        glowB.setScaleType(ImageView.ScaleType.FIT_XY);
+        glowB.setScaleType(ImageView.ScaleType.CENTER_CROP);
         glowB.setAlpha(0f);
         root.addView(glowB, new FrameLayout.LayoutParams(-1, -1));
 
@@ -1694,12 +1739,14 @@ public class HomeActivity extends Activity {
 
                         final Bitmap bmp = decodedBmp;
                         final int glowColor = GLOW_COLORS[rng.nextInt(GLOW_COLORS.length)];
+                        final boolean framed = bmp != null && shouldFramePhoto(bmp);
+                        final Bitmap blurredBg = (framed && "blur".equals(frameBg)) ? createBlurredBackdrop(bmp) : null;
 
                         if (bmp != null) {
                             handler.post(new Runnable() {
                                 @Override
                                 public void run() {
-                                    crossfadePhoto(bmp, glowColor);
+                                    crossfadePhoto(bmp, glowColor, framed, blurredBg);
                                 }
                             });
                         }
@@ -1747,7 +1794,371 @@ public class HomeActivity extends Activity {
         v.setCameraDistance(8000f * dp);
     }
 
-    void crossfadePhoto(final Bitmap bmp, final int glowColor) {
+    boolean shouldFramePhoto(Bitmap bmp) {
+        if ("off".equals(photoFrameMode) || "false".equals(photoFrameMode) || "0".equals(photoFrameMode)) return false;
+        if ("always".equals(photoFrameMode) || "true".equals(photoFrameMode) || "1".equals(photoFrameMode)) return true;
+        if (bmp == null || bmp.getHeight() <= 0) return false;
+        float ratio = bmp.getWidth() / (float) bmp.getHeight();
+        float target = 16f / 9f;
+        return Math.abs(ratio - target) / target > 0.08f;
+    }
+
+    Bitmap createBlurredBackdrop(Bitmap src) {
+        if (src == null) return null;
+        try {
+            int tw = 128, th = 72;
+            Bitmap small = Bitmap.createScaledBitmap(src, tw, th, true);
+            Bitmap out = small.copy(Bitmap.Config.ARGB_8888, true);
+            if (small != src && small != out) small.recycle();
+            if (out == null) return null;
+
+            int[] pix = new int[tw * th];
+            int[] tmp = new int[tw * th];
+            out.getPixels(pix, 0, tw, 0, 0, tw, th);
+
+            // Fast 2-pass separable box blur (radius 6)
+            int radius = 6;
+            int win = radius * 2 + 1;
+            for (int pass = 0; pass < 2; pass++) {
+                // Horizontal pass
+                for (int y = 0; y < th; y++) {
+                    int row = y * tw;
+                    int rSum = 0, gSum = 0, bSum = 0;
+                    for (int dx = -radius; dx <= radius; dx++) {
+                        int c = pix[row + clamp(dx, 0, tw - 1)];
+                        rSum += (c >> 16) & 0xFF;
+                        gSum += (c >> 8) & 0xFF;
+                        bSum += c & 0xFF;
+                    }
+                    for (int x = 0; x < tw; x++) {
+                        tmp[row + x] = 0xFF000000 | ((rSum / win) << 16) | ((gSum / win) << 8) | (bSum / win);
+                        int rem = pix[row + clamp(x - radius, 0, tw - 1)];
+                        int add = pix[row + clamp(x + radius + 1, 0, tw - 1)];
+                        rSum += ((add >> 16) & 0xFF) - ((rem >> 16) & 0xFF);
+                        gSum += ((add >> 8) & 0xFF) - ((rem >> 8) & 0xFF);
+                        bSum += (add & 0xFF) - (rem & 0xFF);
+                    }
+                }
+                // Vertical pass
+                for (int x = 0; x < tw; x++) {
+                    int rSum = 0, gSum = 0, bSum = 0;
+                    for (int dy = -radius; dy <= radius; dy++) {
+                        int c = tmp[clamp(dy, 0, th - 1) * tw + x];
+                        rSum += (c >> 16) & 0xFF;
+                        gSum += (c >> 8) & 0xFF;
+                        bSum += c & 0xFF;
+                    }
+                    for (int y = 0; y < th; y++) {
+                        // Gently darken (~62% brightness) so framed photo pops cleanly
+                        int r = (int) ((rSum / win) * 0.62f);
+                        int g = (int) ((gSum / win) * 0.62f);
+                        int b = (int) ((bSum / win) * 0.62f);
+                        pix[y * tw + x] = 0xFF000000 | (r << 16) | (g << 8) | b;
+                        int rem = tmp[clamp(y - radius, 0, th - 1) * tw + x];
+                        int add = tmp[clamp(y + radius + 1, 0, th - 1) * tw + x];
+                        rSum += ((add >> 16) & 0xFF) - ((rem >> 16) & 0xFF);
+                        gSum += ((add >> 8) & 0xFF) - ((rem >> 8) & 0xFF);
+                        bSum += (add & 0xFF) - (rem & 0xFF);
+                    }
+                }
+            }
+            out.setPixels(pix, 0, tw, 0, 0, tw, th);
+            return out;
+        } catch (Throwable t) {
+            android.util.Log.w("GlassHome", "createBlurredBackdrop failed", t);
+            return null;
+        }
+    }
+
+    Drawable createGalleryWallDrawable(boolean light) {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setGradientType(GradientDrawable.RADIAL_GRADIENT);
+        gd.setGradientRadius(px(620));
+        gd.setGradientCenter(0.5f, 0.46f);
+        if (light) {
+            gd.setColors(new int[]{0xFFECE9E2, 0xFFD9D4CA, 0xFFC5BFB3});
+        } else {
+            gd.setColors(new int[]{0xFF282B33, 0xFF17191E, 0xFF0C0D10});
+        }
+        return gd;
+    }
+
+    android.graphics.BitmapShader woodGrainShader, brushedMetalShader, matteGrainShader;
+
+    void ensureFrameTextures() {
+        if (woodGrainShader != null && brushedMetalShader != null && matteGrainShader != null) return;
+        int sz = 128;
+        Random tr = new Random(42L);
+
+        // 1. Wood grain overlay (organic wavy streaks + fine fiber variation)
+        Bitmap woodBmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888);
+        int[] wp = new int[sz * sz];
+        for (int y = 0; y < sz; y++) {
+            double band = Math.sin(y * 0.24) * 0.5 + Math.sin(y * 0.67 + 1.3) * 0.35;
+            for (int x = 0; x < sz; x++) {
+                double wave = Math.sin((x + Math.sin(y * 0.19) * 8.0) * 0.098 + band * 1.4);
+                double grain = Math.sin(y * 1.4 + wave * 2.2) * 0.5 + 0.5;
+                int n = tr.nextInt(14) - 7;
+                int a = clamp((int) (grain * 38 + 6 + Math.abs(n)), 0, 56);
+                int c = (wave > 0) ? Color.argb(a, 255, 225, 190) : Color.argb(a, 20, 10, 4);
+                wp[y * sz + x] = c;
+            }
+        }
+        woodBmp.setPixels(wp, 0, sz, 0, 0, sz, sz);
+        woodGrainShader = new android.graphics.BitmapShader(woodBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT);
+
+        // 2. Brushed metal overlay (fine horizontal anisotropic streaks)
+        Bitmap metalBmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888);
+        int[] mp = new int[sz * sz];
+        for (int y = 0; y < sz; y++) {
+            int rowBase = tr.nextInt(26) - 13;
+            for (int x = 0; x < sz; x++) {
+                int streak = rowBase + (tr.nextInt(10) - 5);
+                int a = Math.min(42, Math.abs(streak) * 2);
+                mp[y * sz + x] = (streak >= 0) ? Color.argb(a, 255, 255, 255) : Color.argb(a, 0, 0, 0);
+            }
+        }
+        metalBmp.setPixels(mp, 0, sz, 0, 0, sz, sz);
+        brushedMetalShader = new android.graphics.BitmapShader(metalBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT);
+
+        // 3. Matte paper / linen / plaster grain overlay
+        Bitmap paperBmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888);
+        int[] pp = new int[sz * sz];
+        for (int y = 0; y < sz; y++) {
+            for (int x = 0; x < sz; x++) {
+                int weave = ((x & 3) == 0 ? 4 : 0) + ((y & 3) == 0 ? 4 : 0);
+                int n = tr.nextInt(18) - 9 + weave - 4;
+                int a = Math.min(28, Math.abs(n) * 2);
+                pp[y * sz + x] = (n >= 0) ? Color.argb(a, 255, 255, 255) : Color.argb(a, 0, 0, 0);
+            }
+        }
+        paperBmp.setPixels(pp, 0, sz, 0, 0, sz, sz);
+        matteGrainShader = new android.graphics.BitmapShader(paperBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT);
+    }
+
+    class GalleryFrameDrawable extends Drawable {
+        final Bitmap bmp;
+        final String style, mat;
+        final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint texPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        final Path path = new Path();
+        final RectF photoR = new RectF();
+        final RectF matR = new RectF();
+        final RectF frameR = new RectF();
+
+        GalleryFrameDrawable(Bitmap bmp, String style, String mat) {
+            this.bmp = bmp;
+            this.style = style != null ? style : "walnut";
+            this.mat = mat != null ? mat : "ivory";
+            ensureFrameTextures();
+        }
+
+        @Override
+        public void draw(Canvas c) {
+            int cw = getBounds().width();
+            int ch = getBounds().height();
+            if (cw <= 0 || ch <= 0 || bmp == null || bmp.isRecycled()) return;
+
+            // 0. Subtle plaster / woven texture across the background wall
+            texPaint.setShader(matteGrainShader);
+            texPaint.setAlpha(200);
+            c.drawRect(0, 0, cw, ch, texPaint);
+
+            float lift = shelfLiftFraction;
+            float frameW = px(12 - 2f * lift);
+            float matW = "none".equals(mat) ? 0f : px(18 - 4f * lift);
+            float outerPadTop = px(20 - 6f * lift);
+            float outerPadBottom = px(26 + 62f * lift); // 26dp hidden -> 88dp shown (cleanly above shelf + focus outline)
+            float outerPadSide = px(28);
+
+            float maxPhotoW = Math.max(40f, cw - 2f * (outerPadSide + frameW + matW));
+            float maxPhotoH = Math.max(40f, ch - (outerPadTop + outerPadBottom) - 2f * (frameW + matW));
+
+            float imgAspect = bmp.getWidth() / (float) Math.max(1, bmp.getHeight());
+            float boxAspect = maxPhotoW / maxPhotoH;
+            float pw, ph;
+            if (imgAspect > boxAspect) {
+                pw = maxPhotoW;
+                ph = pw / imgAspect;
+            } else {
+                ph = maxPhotoH;
+                pw = ph * imgAspect;
+            }
+
+            float cx = cw * 0.5f;
+            float cy = outerPadTop + (ch - outerPadTop - outerPadBottom) * 0.5f;
+
+            photoR.set(cx - pw * 0.5f, cy - ph * 0.5f, cx + pw * 0.5f, cy + ph * 0.5f);
+            matR.set(photoR.left - matW, photoR.top - matW, photoR.right + matW, photoR.bottom + matW);
+            frameR.set(matR.left - frameW, matR.top - frameW, matR.right + frameW, matR.bottom + frameW);
+
+            // 1. Soft layered drop shadow behind the hung frame
+            paint.setStyle(Paint.Style.FILL);
+            int[] sAlphas = { 28, 42, 60 };
+            float[] sSpread = { px(16), px(9), px(4) };
+            float[] sOffsetY = { px(10), px(6), px(3) };
+            for (int i = 0; i < sAlphas.length; i++) {
+                paint.setColor(Color.argb(sAlphas[i], 0, 0, 0));
+                c.drawRect(
+                        frameR.left - sSpread[i],
+                        frameR.top - sSpread[i] * 0.5f + sOffsetY[i],
+                        frameR.right + sSpread[i],
+                        frameR.bottom + sSpread[i] * 0.65f + sOffsetY[i],
+                        paint);
+            }
+
+            // 2. Frame color palette (3D mitered bevel) + texture selection
+            int cTop, cLeft, cRight, cBottom, cInnerLip;
+            android.graphics.BitmapShader frameTex;
+            if ("black".equals(style)) {
+                cTop = 0xFF34373D; cLeft = 0xFF282A2F; cRight = 0xFF141518; cBottom = 0xFF0B0C0E; cInnerLip = 0xFF45484F;
+                frameTex = matteGrainShader;
+            } else if ("charcoal".equals(style)) {
+                cTop = 0xFF565B64; cLeft = 0xFF444850; cRight = 0xFF2A2D33; cBottom = 0xFF1D1F24; cInnerLip = 0xFF6B717C;
+                frameTex = brushedMetalShader;
+            } else if ("white".equals(style)) {
+                cTop = 0xFFFFFFFF; cLeft = 0xFFF2F0EA; cRight = 0xFFD2CEC5; cBottom = 0xFFBEB9AF; cInnerLip = 0xFFD8D4CB;
+                frameTex = matteGrainShader;
+            } else if ("gold".equals(style)) {
+                cTop = 0xFFDAB96D; cLeft = 0xFFC29E52; cRight = 0xFF8C6C2F; cBottom = 0xFF694E1D; cInnerLip = 0xFFE6C984;
+                frameTex = brushedMetalShader;
+            } else if ("silver".equals(style)) {
+                cTop = 0xFFD7DCE2; cLeft = 0xFFBDC4CC; cRight = 0xFF88909A; cBottom = 0xFF68707A; cInnerLip = 0xFFE5E9EE;
+                frameTex = brushedMetalShader;
+            } else if ("bronze".equals(style)) {
+                cTop = 0xFF8F6B4A; cLeft = 0xFF75553A; cRight = 0xFF4E3724; cBottom = 0xFF382618; cInnerLip = 0xFFA8805B;
+                frameTex = brushedMetalShader;
+            } else if ("oak".equals(style)) {
+                cTop = 0xFFC59B65; cLeft = 0xFFAD824F; cRight = 0xFF825E36; cBottom = 0xFF644726; cInnerLip = 0xFFD7B07B;
+                frameTex = woodGrainShader;
+            } else if ("mahogany".equals(style)) {
+                cTop = 0xFF7A3832; cLeft = 0xFF612B26; cRight = 0xFF3E1916; cBottom = 0xFF2B100E; cInnerLip = 0xFF944840;
+                frameTex = woodGrainShader;
+            } else if ("navy".equals(style)) {
+                cTop = 0xFF334C70; cLeft = 0xFF263B59; cRight = 0xFF162438; cBottom = 0xFF0E1826; cInnerLip = 0xFF46648E;
+                frameTex = matteGrainShader;
+            } else {
+                // Default: warm walnut wood
+                cTop = 0xFF734D33; cLeft = 0xFF5F3E27; cRight = 0xFF3E2718; cBottom = 0xFF2C1B10; cInnerLip = 0xFF8A6042;
+                frameTex = woodGrainShader;
+            }
+
+            texPaint.setShader(frameTex);
+            texPaint.setAlpha(255);
+
+            // Top bevel trapezoid + grain texture
+            path.reset();
+            path.moveTo(frameR.left, frameR.top); path.lineTo(frameR.right, frameR.top);
+            path.lineTo(matR.right, matR.top); path.lineTo(matR.left, matR.top);
+            path.close();
+            paint.setColor(cTop);
+            c.drawPath(path, paint);
+            c.drawPath(path, texPaint);
+
+            // Left bevel trapezoid + rotated grain texture
+            path.reset();
+            path.moveTo(frameR.left, frameR.top); path.lineTo(matR.left, matR.top);
+            path.lineTo(matR.left, matR.bottom); path.lineTo(frameR.left, frameR.bottom);
+            path.close();
+            paint.setColor(cLeft);
+            c.drawPath(path, paint);
+            c.save(); c.rotate(90f, frameR.left, frameR.top); c.restore();
+            c.drawPath(path, texPaint);
+
+            // Right bevel trapezoid + grain texture
+            path.reset();
+            path.moveTo(frameR.right, frameR.top); path.lineTo(frameR.right, frameR.bottom);
+            path.lineTo(matR.right, matR.bottom); path.lineTo(matR.right, matR.top);
+            path.close();
+            paint.setColor(cRight);
+            c.drawPath(path, paint);
+            c.drawPath(path, texPaint);
+
+            // Bottom bevel trapezoid + grain texture
+            path.reset();
+            path.moveTo(matR.left, matR.bottom); path.lineTo(matR.right, matR.bottom);
+            path.lineTo(frameR.right, frameR.bottom); path.lineTo(frameR.left, frameR.bottom);
+            path.close();
+            paint.setColor(cBottom);
+            c.drawPath(path, paint);
+            c.drawPath(path, texPaint);
+
+            // Subtle outer edge highlight + crisp hairline inner lip
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(px(1f));
+            paint.setColor(0x28FFFFFF);
+            c.drawRect(frameR, paint);
+            paint.setColor(cInnerLip);
+            c.drawRect(matR, paint);
+
+            // 3. Mat board with tactile linen/paper grain
+            paint.setStyle(Paint.Style.FILL);
+            if (matW > 0f) {
+                int matColor = "white".equals(mat) ? 0xFFFAF9F6 : ("dark".equals(mat) ? 0xFF1D1E22 : 0xFFF2EFE7);
+                int matBevel = "dark".equals(mat) ? 0xFF32343A : 0xFFD9D4C8;
+                paint.setColor(matColor);
+                c.drawRect(matR, paint);
+                texPaint.setShader(matteGrainShader);
+                texPaint.setAlpha(255);
+                c.drawRect(matR, texPaint);
+                // Crisp inner bevel cut around photo window
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(px(1.2f));
+                paint.setColor(matBevel);
+                c.drawRect(photoR.left - px(0.6f), photoR.top - px(0.6f), photoR.right + px(0.6f), photoR.bottom + px(0.6f), paint);
+            }
+
+            // 4. Photo inside mat window
+            c.drawBitmap(bmp, null, photoR, bmpPaint);
+
+            // 5. Recessed inner edge shadow on top/left of photo window
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(px(2f));
+            paint.setColor(0x33000000);
+            c.drawLine(photoR.left, photoR.top + px(1), photoR.right, photoR.top + px(1), paint);
+            c.drawLine(photoR.left + px(1), photoR.top, photoR.left + px(1), photoR.bottom, paint);
+        }
+
+        @Override public void setAlpha(int alpha) {
+            paint.setAlpha(alpha);
+            texPaint.setAlpha(alpha);
+            bmpPaint.setAlpha(alpha);
+            invalidateSelf();
+        }
+        @Override public void setColorFilter(ColorFilter cf) {
+            paint.setColorFilter(cf);
+            texPaint.setColorFilter(cf);
+            bmpPaint.setColorFilter(cf);
+            invalidateSelf();
+        }
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    }
+
+    String pickFrameStyle() {
+        String req = (frameStyle != null) ? frameStyle.toLowerCase().trim() : "random";
+        if (!req.isEmpty() && !req.equals("random") && !req.equals("all")) {
+            for (String s : FRAME_STYLES) {
+                if (s.equals(req)) {
+                    lastFrameStyleUsed = s;
+                    return s;
+                }
+            }
+        }
+        String choice = FRAME_STYLES[rng.nextInt(FRAME_STYLES.length)];
+        if (FRAME_STYLES.length > 1 && choice.equals(lastFrameStyleUsed)) {
+            for (int i = 0; i < FRAME_STYLES.length; i++) {
+                if (FRAME_STYLES[i].equals(lastFrameStyleUsed)) {
+                    choice = FRAME_STYLES[(i + 1 + rng.nextInt(FRAME_STYLES.length - 1)) % FRAME_STYLES.length];
+                    break;
+                }
+            }
+        }
+        lastFrameStyleUsed = choice;
+        return choice;
+    }
+
+    void crossfadePhoto(final Bitmap bmp, final int glowColor, final boolean framed, final Bitmap blurredBg) {
         if (!visible) return;
 
         final ImageView inPhoto = isBufferAActive ? photoB : photoA;
@@ -1763,13 +2174,33 @@ public class HomeActivity extends Activity {
         outGlow.animate().cancel();
 
         resetPhotoView(inPhoto);
-        inPhoto.setImageBitmap(bmp);
+        String chosenFrame = "";
+        if (framed) {
+            chosenFrame = pickFrameStyle();
+            inPhoto.setImageDrawable(new GalleryFrameDrawable(bmp, chosenFrame, frameMat));
+        } else {
+            inPhoto.setImageBitmap(bmp);
+        }
         inPhoto.setAlpha(0f);
 
-        if (wallpaperGlowEnabled) {
+        final float targetGlowAlpha;
+        if (framed && "blur".equals(frameBg) && blurredBg != null) {
+            inGlow.setImageBitmap(blurredBg);
+            targetGlowAlpha = 1f;
+        } else if (framed && "gallery_light".equals(frameBg)) {
+            inGlow.setImageDrawable(createGalleryWallDrawable(true));
+            targetGlowAlpha = 1f;
+        } else if (framed && "gallery_dark".equals(frameBg)) {
+            inGlow.setImageDrawable(createGalleryWallDrawable(false));
+            targetGlowAlpha = 1f;
+        } else if (wallpaperGlowEnabled) {
             inGlow.setImageDrawable(createGlowDrawable(glowColor));
-            inGlow.setAlpha(0f);
+            targetGlowAlpha = 0.45f;
+        } else {
+            inGlow.setImageDrawable(null);
+            targetGlowAlpha = 0f;
         }
+        inGlow.setAlpha(0f);
 
         final String style = pickTransitionStyle();
         final int dur = Math.max(300, Math.min(4000, transitionDurationMs));
@@ -1777,7 +2208,9 @@ public class HomeActivity extends Activity {
         final float h = root.getHeight() > 0 ? root.getHeight() : px(540);
         android.view.animation.Interpolator ease = new DecelerateInterpolator(1.3f);
 
-        android.util.Log.i("GlassHome", "Transition: " + style + " (" + dur + "ms)");
+        android.util.Log.i("GlassHome", "Transition: " + style + " (" + dur + "ms) framed=" + framed
+                + (framed ? (" frame=" + chosenFrame) : "")
+                + " ratio=" + String.format("%.2f", bmp.getWidth() / (float) Math.max(1, bmp.getHeight())));
 
         if ("zoom_in".equals(style)) {
             inPhoto.setScaleX(0.95f);
@@ -1873,9 +2306,9 @@ public class HomeActivity extends Activity {
             int inMs = Math.max(200, dur - delayMs);
             outPhoto.animate().alpha(0f).setDuration(outMs).setInterpolator(ease).start();
             inPhoto.animate().alpha(1f).setStartDelay(delayMs).setDuration(inMs).setInterpolator(ease).start();
-            if (wallpaperGlowEnabled) {
+            if (targetGlowAlpha > 0f || outGlow.getAlpha() > 0f) {
                 outGlow.animate().alpha(0f).setDuration(outMs).setInterpolator(ease).start();
-                inGlow.animate().alpha(0.45f).setStartDelay(delayMs).setDuration(inMs).setInterpolator(ease).start();
+                inGlow.animate().alpha(targetGlowAlpha).setStartDelay(delayMs).setDuration(inMs).setInterpolator(ease).start();
             }
             return;
         } else if ("ken_burns".equals(style)) {
@@ -1911,8 +2344,8 @@ public class HomeActivity extends Activity {
             outPhoto.animate().alpha(0f).setDuration(dur).setInterpolator(ease).start();
         }
 
-        if (wallpaperGlowEnabled) {
-            inGlow.animate().alpha(0.45f).setDuration(dur).setInterpolator(ease).start();
+        if (targetGlowAlpha > 0f || outGlow.getAlpha() > 0f) {
+            inGlow.animate().alpha(targetGlowAlpha).setDuration(dur).setInterpolator(ease).start();
             outGlow.animate().alpha(0f).setDuration(dur).setInterpolator(ease).start();
         }
     }
