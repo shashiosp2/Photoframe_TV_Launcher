@@ -102,14 +102,14 @@ public class HomeActivity extends Activity {
 
     // geometry in dp (960 x 540 dp screen)
     static final float SIDE = 48;
-    static final float ROW_H = 44;
-    static final float ROW_Y = 466;
+    static final float ROW_H = 34;
+    static final float ROW_Y = 498;
     static final float TIME_Y = 432;
-    static final float ACTION_W_GEMINI = 96;
-    static final float ACTION_W_SLEEP = 86;
-    static final float ACTION_W_INPUT = 88;
-    static final float APP_TILE_W = 78;
-    static final float GAP = 12;
+    static final float ACTION_W_GEMINI = 78;
+    static final float ACTION_W_SLEEP = 68;
+    static final float ACTION_W_INPUT = 76;
+    static final float APP_TILE_W = 62;
+    static final float GAP = 8;
     static final float SCALE = 1.08f;
 
     static final int TYPE_GEMINI = 0, TYPE_SLEEP = 1, TYPE_APP = 2, TYPE_INPUT = 3;
@@ -177,6 +177,7 @@ public class HomeActivity extends Activity {
     String frameStyle = "random";        // random | walnut | oak | mahogany | black | charcoal | white | gold | silver | bronze | navy
     String frameMat = "ivory";           // ivory | white | dark | none
     String frameBg = "blur";             // blur | gallery_dark | gallery_light
+    boolean showTimeBar = false;
     String lastTransitionUsed = "";
     String lastFrameStyleUsed = "";
     static final String[] FRAME_STYLES = {
@@ -358,6 +359,16 @@ public class HomeActivity extends Activity {
     }
 
     @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && !visible) {
+            visible = true;
+            startPhotoRotation();
+            resetShelfHideTimer();
+        }
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
         visible = false;
@@ -368,6 +379,9 @@ public class HomeActivity extends Activity {
 
     void updateClockFormats() {
         loadConfigFile();
+        if (timeRow != null) {
+            timeRow.setVisibility(showTimeBar ? View.VISIBLE : View.GONE);
+        }
         if (deviceNameView != null) {
             if (deviceName != null && !deviceName.trim().isEmpty()) {
                 deviceNameView.setText(deviceName.trim());
@@ -497,6 +511,8 @@ public class HomeActivity extends Activity {
                     if (val.length() > 0) frameMat = val.toLowerCase().trim();
                 } else if (key.equals("frame_bg")) {
                     if (val.length() > 0) frameBg = val.toLowerCase().trim();
+                } else if (key.equals("show_time_bar") || key.equals("show_clock") || key.equals("show_notch")) {
+                    showTimeBar = val.equalsIgnoreCase("true") || val.equals("1");
                 }
             }
             r.close();
@@ -537,7 +553,10 @@ public class HomeActivity extends Activity {
     @Override
     protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
+        setIntent(i);
+        visible = true;
         updateClockFormats();
+        refetchAndNextPhoto();
         showShelf(true);
         goToFirstApp(true);
     }
@@ -735,6 +754,7 @@ public class HomeActivity extends Activity {
 
         // Add timeRow docked in the bottom-right corner flush with both screen edges
         FrameLayout.LayoutParams trlp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.RIGHT);
+        timeRow.setVisibility(showTimeBar ? View.VISIBLE : View.GONE);
         content.addView(timeRow, trlp);
 
         // Horizontally scrolling row container for ALL shelf items (Gemini, Sleep, Apps)
@@ -993,31 +1013,31 @@ public class HomeActivity extends Activity {
         item.card = new FrameLayout(this);
 
         GradientDrawable cbg = new GradientDrawable();
-        cbg.setCornerRadius(px(22));
+        cbg.setCornerRadius(px(17));
         cbg.setColor(type == TYPE_GEMINI ? 0xFF121B28 : 0xFF141923);
         cbg.setStroke(px(1f), type == TYPE_GEMINI ? 0x4D38BDF8 : 0x2E64748B);
         item.card.setBackground(cbg);
         item.card.setOutlineProvider(new ViewOutlineProvider() {
-            public void getOutline(View v, Outline o) { o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), px(22)); }
+            public void getOutline(View v, Outline o) { o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), px(17)); }
         });
         item.card.setClipToOutline(true);
 
         LinearLayout ll = new LinearLayout(this);
         ll.setOrientation(LinearLayout.HORIZONTAL);
         ll.setGravity(Gravity.CENTER);
-        ll.setPadding(px(8), 0, px(8), 0);
+        ll.setPadding(px(6), 0, px(6), 0);
 
         ImageView iv = new ImageView(this);
         iv.setImageDrawable(icon);
-        ll.addView(iv, new LinearLayout.LayoutParams(px(16), px(16)));
+        ll.addView(iv, new LinearLayout.LayoutParams(px(14), px(14)));
 
-        TextView n = text(11.5f, fMed, type == TYPE_GEMINI ? 0xFF38BDF8 : 0xFFFFFFFF);
+        TextView n = text(10f, fMed, type == TYPE_GEMINI ? 0xFF38BDF8 : 0xFFFFFFFF);
         n.setText(label);
         n.setSingleLine(true);
         n.setTextScaleX(0.88f);
         n.setLetterSpacing(-0.03f);
         LinearLayout.LayoutParams nl = new LinearLayout.LayoutParams(-2, -2);
-        nl.leftMargin = px(5);
+        nl.leftMargin = px(4);
         ll.addView(n, nl);
 
         item.card.addView(ll, new FrameLayout.LayoutParams(-1, -1));
@@ -1147,6 +1167,7 @@ public class HomeActivity extends Activity {
         if (k == KeyEvent.KEYCODE_HOME) {
             if (e.getAction() == KeyEvent.ACTION_UP) {
                 goToFirstApp(true);
+                refetchAndNextPhoto();
             }
             return true;
         }
@@ -1600,13 +1621,27 @@ public class HomeActivity extends Activity {
     void startPhotoRotation() {
         handler.removeCallbacks(photoRotateRunnable);
         if (webdavUrl != null && !webdavUrl.trim().isEmpty() && webdavFolder != null && !webdavFolder.trim().isEmpty()) {
+            // Always schedule next rotation first if interval > 0 so transient stalls never permanently kill the loop
+            if (webdavRefreshInterval > 0) {
+                handler.postDelayed(photoRotateRunnable, webdavRefreshInterval * 1000L);
+            }
             final PhotoDatabase pdb = PhotoDatabase.getInstance();
             if (pdb.getPhotoCount() == 0 && !isCrawling) {
                 crawlWebdavPhotos();
             } else if (webdavRefreshInterval > 0) {
                 rotateToNextPhoto();
-                handler.postDelayed(photoRotateRunnable, webdavRefreshInterval * 1000L);
             }
+        }
+    }
+
+    void refetchAndNextPhoto() {
+        if (webdavUrl == null || webdavUrl.trim().isEmpty() || webdavFolder == null || webdavFolder.trim().isEmpty()) {
+            return;
+        }
+        android.util.Log.i("GlassHome", "Home pressed: advancing to next photo & re-indexing WebDAV.");
+        startPhotoRotation();
+        if (!isCrawling) {
+            crawlWebdavPhotos();
         }
     }
 
@@ -1740,7 +1775,8 @@ public class HomeActivity extends Activity {
                         final Bitmap bmp = decodedBmp;
                         final int glowColor = GLOW_COLORS[rng.nextInt(GLOW_COLORS.length)];
                         final boolean framed = bmp != null && shouldFramePhoto(bmp);
-                        final Bitmap blurredBg = (framed && "blur".equals(frameBg)) ? createBlurredBackdrop(bmp) : null;
+                        final boolean needsBlur = bmp != null && ("blur".equals(frameBg) || (bmp.getWidth() / (float) Math.max(1, bmp.getHeight())) < 1.15f);
+                        final Bitmap blurredBg = (framed && needsBlur) ? createBlurredBackdrop(bmp) : null;
 
                         if (bmp != null) {
                             handler.post(new Runnable() {
@@ -1938,6 +1974,7 @@ public class HomeActivity extends Activity {
 
     class GalleryFrameDrawable extends Drawable {
         final Bitmap bmp;
+        final Bitmap blurredBg;
         final String style, mat;
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         final Paint texPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1947,8 +1984,9 @@ public class HomeActivity extends Activity {
         final RectF matR = new RectF();
         final RectF frameR = new RectF();
 
-        GalleryFrameDrawable(Bitmap bmp, String style, String mat) {
+        GalleryFrameDrawable(Bitmap bmp, Bitmap blurredBg, String style, String mat) {
             this.bmp = bmp;
+            this.blurredBg = blurredBg;
             this.style = style != null ? style : "walnut";
             this.mat = mat != null ? mat : "ivory";
             ensureFrameTextures();
@@ -1967,31 +2005,13 @@ public class HomeActivity extends Activity {
 
             float lift = shelfLiftFraction;
             float frameW = px(12 - 2f * lift);
-            float matW = "none".equals(mat) ? 0f : px(18 - 4f * lift);
-            float outerPadTop = px(20 - 6f * lift);
-            float outerPadBottom = px(26 + 62f * lift); // 26dp hidden -> 88dp shown (cleanly above shelf + focus outline)
-            float outerPadSide = px(28);
+            float matW = "none".equals(mat) ? 0f : px(16 - 4f * lift);
+            float outerPadBottom = px(46f * lift); // tight clearance above compact 34dp shelf at ROW_Y=498dp
 
-            float maxPhotoW = Math.max(40f, cw - 2f * (outerPadSide + frameW + matW));
-            float maxPhotoH = Math.max(40f, ch - (outerPadTop + outerPadBottom) - 2f * (frameW + matW));
-
-            float imgAspect = bmp.getWidth() / (float) Math.max(1, bmp.getHeight());
-            float boxAspect = maxPhotoW / maxPhotoH;
-            float pw, ph;
-            if (imgAspect > boxAspect) {
-                pw = maxPhotoW;
-                ph = pw / imgAspect;
-            } else {
-                ph = maxPhotoH;
-                pw = ph * imgAspect;
-            }
-
-            float cx = cw * 0.5f;
-            float cy = outerPadTop + (ch - outerPadTop - outerPadBottom) * 0.5f;
-
-            photoR.set(cx - pw * 0.5f, cy - ph * 0.5f, cx + pw * 0.5f, cy + ph * 0.5f);
-            matR.set(photoR.left - matW, photoR.top - matW, photoR.right + matW, photoR.bottom + matW);
-            frameR.set(matR.left - frameW, matR.top - frameW, matR.right + frameW, matR.bottom + frameW);
+            // Pin outer frame flush to display edges (0 gap on left, right, top; bottom lifts above shelf)
+            frameR.set(0f, 0f, cw, ch - outerPadBottom);
+            matR.set(frameR.left + frameW, frameR.top + frameW, frameR.right - frameW, frameR.bottom - frameW);
+            photoR.set(matR.left + matW, matR.top + matW, matR.right - matW, matR.bottom - matW);
 
             // 1. Soft layered drop shadow behind the hung frame
             paint.setStyle(Paint.Style.FILL);
@@ -2109,8 +2129,65 @@ public class HomeActivity extends Activity {
                 c.drawRect(photoR.left - px(0.6f), photoR.top - px(0.6f), photoR.right + px(0.6f), photoR.bottom + px(0.6f), paint);
             }
 
-            // 4. Photo inside mat window
-            c.drawBitmap(bmp, null, photoR, bmpPaint);
+            // 4. Photo inside mat window (CENTER_CROP so landscape photos fill edge-to-edge cleanly without distortion)
+            c.save();
+            c.clipRect(photoR);
+            float bw = bmp.getWidth();
+            float bh = Math.max(1, bmp.getHeight());
+            float prW = photoR.width();
+            float prH = photoR.height();
+            float imgAspect = bw / bh;
+            float boxAspect = prW / Math.max(1f, prH);
+            if (imgAspect >= 1.15f) {
+                // CENTER_CROP source rect
+                android.graphics.Rect srcR = new android.graphics.Rect();
+                if (imgAspect > boxAspect) {
+                    int cropW = Math.round(bh * boxAspect);
+                    int sx = Math.round((bw - cropW) * 0.5f);
+                    srcR.set(sx, 0, sx + cropW, (int) bh);
+                } else {
+                    int cropH = Math.round(bw / boxAspect);
+                    int sy = Math.round((bh - cropH) * 0.5f);
+                    srcR.set(0, sy, (int) bw, sy + cropH);
+                }
+                c.drawBitmap(bmp, srcR, photoR, bmpPaint);
+            } else {
+                // Portrait photo: fill side wings inside the mat window with blurred copy of the same photo
+                if (blurredBg != null && !blurredBg.isRecycled()) {
+                    float bgw = blurredBg.getWidth();
+                    float bgh = Math.max(1, blurredBg.getHeight());
+                    float bgAspect = bgw / bgh;
+                    android.graphics.Rect bgSrc = new android.graphics.Rect();
+                    if (bgAspect > boxAspect) {
+                        int cw2 = Math.round(bgh * boxAspect);
+                        int sx2 = Math.round((bgw - cw2) * 0.5f);
+                        bgSrc.set(sx2, 0, sx2 + cw2, (int) bgh);
+                    } else {
+                        int ch2 = Math.round(bgw / boxAspect);
+                        int sy2 = Math.round((bgh - ch2) * 0.5f);
+                        bgSrc.set(0, sy2, (int) bgw, sy2 + ch2);
+                    }
+                    c.drawBitmap(blurredBg, bgSrc, photoR, bmpPaint);
+                }
+                // Crisp vertical photo floating with soft side shadow over its own blurred wings
+                float dh = prH;
+                float dw = dh * imgAspect;
+                float dx = photoR.left + (prW - dw) * 0.5f;
+                RectF pRect = new RectF(dx, photoR.top, dx + dw, photoR.bottom);
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(0x40000000);
+                c.drawRect(pRect.left - px(6), pRect.top, pRect.right + px(6), pRect.bottom, paint);
+                paint.setColor(0x55000000);
+                c.drawRect(pRect.left - px(2), pRect.top, pRect.right + px(2), pRect.bottom, paint);
+                c.drawBitmap(bmp, null, pRect, bmpPaint);
+                // Crisp subtle seam edges
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(px(1f));
+                paint.setColor(0x44FFFFFF);
+                c.drawLine(pRect.left, pRect.top, pRect.left, pRect.bottom, paint);
+                c.drawLine(pRect.right, pRect.top, pRect.right, pRect.bottom, paint);
+            }
+            c.restore();
 
             // 5. Recessed inner edge shadow on top/left of photo window
             paint.setStyle(Paint.Style.STROKE);
@@ -2177,7 +2254,7 @@ public class HomeActivity extends Activity {
         String chosenFrame = "";
         if (framed) {
             chosenFrame = pickFrameStyle();
-            inPhoto.setImageDrawable(new GalleryFrameDrawable(bmp, chosenFrame, frameMat));
+            inPhoto.setImageDrawable(new GalleryFrameDrawable(bmp, blurredBg, chosenFrame, frameMat));
         } else {
             inPhoto.setImageBitmap(bmp);
         }
@@ -2213,9 +2290,9 @@ public class HomeActivity extends Activity {
                 + " ratio=" + String.format("%.2f", bmp.getWidth() / (float) Math.max(1, bmp.getHeight())));
 
         if ("zoom_in".equals(style)) {
-            inPhoto.setScaleX(0.95f);
-            inPhoto.setScaleY(0.95f);
-            inPhoto.animate().alpha(1f).scaleX(1.03f).scaleY(1.03f).setDuration(dur).setInterpolator(ease).start();
+            inPhoto.setScaleX(0.93f);
+            inPhoto.setScaleY(0.93f);
+            inPhoto.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(dur).setInterpolator(ease).start();
             outPhoto.animate().alpha(0f).scaleX(1.05f).scaleY(1.05f).setDuration(dur).setInterpolator(ease).start();
         } else if ("zoom_out".equals(style)) {
             inPhoto.setScaleX(1.08f);
