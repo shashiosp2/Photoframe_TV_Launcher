@@ -266,6 +266,9 @@ public class HomeActivity extends Activity {
     boolean isBufferAActive = true;
     final ExecutorService photoExecutor = Executors.newSingleThreadExecutor();
     boolean isCrawling = false;
+    long lastWebdavFetchMs = 0L;
+    int consecutiveHomePresses = 0;
+    long lastHomePressMs = 0L;
     final Random rng = new Random();
     android.os.FileObserver configObserver;
 
@@ -556,7 +559,7 @@ public class HomeActivity extends Activity {
         setIntent(i);
         visible = true;
         updateClockFormats();
-        refetchAndNextPhoto();
+        handleHomePhotoAction();
         showShelf(true);
         goToFirstApp(true);
     }
@@ -1167,9 +1170,12 @@ public class HomeActivity extends Activity {
         if (k == KeyEvent.KEYCODE_HOME) {
             if (e.getAction() == KeyEvent.ACTION_UP) {
                 goToFirstApp(true);
-                refetchAndNextPhoto();
+                handleHomePhotoAction();
             }
             return true;
+        }
+        if (e.getAction() == KeyEvent.ACTION_DOWN) {
+            consecutiveHomePresses = 0;
         }
 
         if (k == KeyEvent.KEYCODE_BACK) {
@@ -1634,14 +1640,39 @@ public class HomeActivity extends Activity {
         }
     }
 
-    void refetchAndNextPhoto() {
+    void handleHomePhotoAction() {
         if (webdavUrl == null || webdavUrl.trim().isEmpty() || webdavFolder == null || webdavFolder.trim().isEmpty()) {
             return;
         }
-        android.util.Log.i("GlassHome", "Home pressed: advancing to next photo & re-indexing WebDAV.");
-        startPhotoRotation();
-        if (!isCrawling) {
-            crawlWebdavPhotos();
+        long now = android.os.SystemClock.elapsedRealtime();
+
+        // 1. Track consecutive Home presses (reset streak after 4s idle)
+        if (now - lastHomePressMs > 4000L) {
+            consecutiveHomePresses = 0;
+        }
+        lastHomePressMs = now;
+        consecutiveHomePresses++;
+
+        // 2. Refetch WebDAV list only if not fetched within the last 60 seconds
+        if (lastWebdavFetchMs == 0L || (now - lastWebdavFetchMs) >= 60000L) {
+            if (!isCrawling) {
+                android.util.Log.i("GlassHome", "Home pressed: refetching WebDAV photo list.");
+                crawlWebdavPhotos();
+            }
+        } else {
+            android.util.Log.i("GlassHome", "Home pressed: skipping WebDAV refetch (cooldown active).");
+        }
+
+        // 3. Only on 3rd consecutive Home press (and subsequent presses) advance to next photo
+        if (consecutiveHomePresses >= 3) {
+            android.util.Log.i("GlassHome", "Home press #" + consecutiveHomePresses + ": advancing to next photo.");
+            handler.removeCallbacks(photoRotateRunnable);
+            rotateToNextPhoto();
+            if (webdavRefreshInterval > 0) {
+                handler.postDelayed(photoRotateRunnable, webdavRefreshInterval * 1000L);
+            }
+        } else {
+            android.util.Log.i("GlassHome", "Home press #" + consecutiveHomePresses + " (press " + (3 - consecutiveHomePresses) + " more to skip photo).");
         }
     }
 
@@ -1652,22 +1683,27 @@ public class HomeActivity extends Activity {
     void crawlWebdavPhotos() {
         if (isCrawling) return;
         isCrawling = true;
+        lastWebdavFetchMs = android.os.SystemClock.elapsedRealtime();
+        final boolean hadPhotos = PhotoDatabase.getInstance().getPhotoCount() > 0;
         WebdavCrawler.crawlAsync(this, webdavUrl, webdavFolder, webdavUser, webdavPass, webdavRecursive, new WebdavCrawler.CrawlCallback() {
             @Override
             public void onCrawlComplete(final List<String> photos) {
                 isCrawling = false;
                 if (photos != null && !photos.isEmpty()) {
                     PhotoDatabase.getInstance().syncPhotos(photos);
-                    handler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            rotateToNextPhoto();
-                            if (webdavRefreshInterval > 0) {
-                                handler.removeCallbacks(photoRotateRunnable);
-                                handler.postDelayed(photoRotateRunnable, webdavRefreshInterval * 1000L);
+                    // Only force an immediate photo switch on initial empty index load
+                    if (!hadPhotos) {
+                        handler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                rotateToNextPhoto();
+                                if (webdavRefreshInterval > 0) {
+                                    handler.removeCallbacks(photoRotateRunnable);
+                                    handler.postDelayed(photoRotateRunnable, webdavRefreshInterval * 1000L);
+                                }
                             }
-                        }
-                    });
+                        });
+                    }
                 }
             }
         });
